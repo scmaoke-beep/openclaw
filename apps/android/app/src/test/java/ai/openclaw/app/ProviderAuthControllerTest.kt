@@ -97,10 +97,16 @@ class ProviderAuthControllerTest {
   @Test
   fun cancellingAfterBindReleasesThePortBeforeTheCallerResumes() {
     val address = InetAddress.getByName("127.0.0.1")
-    val port = ServerSocket(0, 1, address).use { it.localPort }
-    val callbacks = LinkedBlockingQueue<Runnable>()
-    val caller = Executor { callbacks.add(it) }.asCoroutineDispatcher()
-    val binding = CoroutineScope(caller).launch(start = CoroutineStart.UNDISPATCHED) { bindLoopbackRedirect(port)?.close() }
+    // An undispatched launch can finish the bind before the caller suspends; nothing then reaches
+    // the caller and there is no cancel window to test. Relaunch until the bind is still pending.
+    val (port, callbacks, binding) =
+      (1..20).firstNotNullOfOrNull {
+        val port = ServerSocket(0, 1, address).use { it.localPort }
+        val callbacks = LinkedBlockingQueue<Runnable>()
+        val caller = Executor { callbacks.add(it) }.asCoroutineDispatcher()
+        val binding = CoroutineScope(caller).launch(start = CoroutineStart.UNDISPATCHED) { bindLoopbackRedirect(port)?.close() }
+        Triple(port, callbacks, binding).takeUnless { binding.isCompleted }
+      } ?: error("bindLoopbackRedirect finished before the caller suspended in 20 launches")
     val resume = requireNotNull(callbacks.poll(30, TimeUnit.SECONDS))
     binding.cancel()
     resume.run()
